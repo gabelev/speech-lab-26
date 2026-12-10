@@ -31,8 +31,11 @@ import json
 import re
 import subprocess
 import sys
+import tarfile
 import time
+import urllib.error
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from importlib.metadata import version
@@ -51,13 +54,18 @@ from safetensors.numpy import save_file
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from speechlab import daicwoz, store  # noqa: E402
+from speechlab import daicwoz, edaic, store  # noqa: E402
 from speechlab.segment import Segment, segment_session, slice_audio  # noqa: E402
 
 SSL_KINDS = {"whisper_small": "whisper", "hubert_base": "hubert"}
+# Per-segment columns written to the per-session cache. Session-level labels are joined in
+# assemble(), so a relabelling never needs a session to be reprocessed.
 SEG_COLS = ["segment_id", "session_id", "turn_idx", "sub_idx", "start_s", "end_s", "dur_s", "intervals", "text",
-            "merged_from", "n_short_merged", "spliced", "text_split_approx",
-            "split", "phq8_score", "phq8_binary", "gender"]
+            "merged_from", "n_short_merged", "spliced", "text_split_approx", "transcript_source", "asr_confidence"]
+LABEL_COLS = ["split", "daicwoz_split", "edaic_split", "agent", "phq8_score", "phq8_binary", "daicwoz_phq8_binary",
+              "edaic_phq8_binary", "gender", "age", "ptsd_binary", "ptsd_severity",
+              *[f"phq8_item_{k}" for k in range(1, 9)]]
+FETCH_ERRORS = (zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, urllib.error.HTTPError, RuntimeError)
 SR = 16000
 # HF `datasets` feature metadata so the hub viewer (and datasets.load_dataset) treat the
 # column as playable audio.
@@ -120,16 +128,48 @@ def write_audio(s: int, audio: np.ndarray, segs: list[Segment], hf_dir: Path) ->
     pq.write_table(table, cdir / f"{s}.parquet")
 
 
-def fetch_with_retry(base_url: str, data_dir: Path, s: int, tries: int = 4) -> None:
+class Source:
+    """Where a session's audio and transcript come from: a DAIC-WOZ zip or an E-DAIC tarball."""
+
+    def __init__(self, name: str, module, base_url: str, data_dir: Path):
+        self.name, self.mod, self.base_url, self.data_dir = name, module, base_url, data_dir
+
+    def fetch(self, s: int) -> None:
+        self.mod.fetch_session(self.base_url, self.data_dir, s)
+
+    def audio_path(self, s: int) -> Path:
+        return self.mod.audio_path(self.data_dir, s)
+
+    def transcript(self, s: int) -> pd.DataFrame:
+        return self.mod.load_transcript(self.data_dir, s)
+
+
+def fetch_with_retry(src: Source, s: int, tries: int = 4) -> None:
     for k in range(tries):
         try:
-            daicwoz.fetch_session(base_url, data_dir, s)
+            src.fetch(s)
             return
         except Exception as e:  # network hiccups
             if k == tries - 1:
                 raise
             log(f"download {s} failed ({e!r}); retrying")
             time.sleep(10 * (k + 1))
+
+
+class AsrPrep:
+    """What ASR (E-DAIC) transcripts need before segmentation: the Ellie-voice detector and
+    reference clips of Ellie's opening line, cut from sessions named in the config."""
+
+    def __init__(self, ecfg: dict, src: Source, smile):
+        from speechlab.speaker import EllieDetector
+
+        self.detector = EllieDetector.load(ROOT / ecfg["ellie_detector"])
+        self.smile = smile
+        self.templates = {}
+        for name, (s, a, b) in ecfg["intro_templates"].items():
+            fetch_with_retry(src, int(s))
+            x = load_audio(src.audio_path(int(s)))
+            self.templates[name] = x[int(a * SR): int(b * SR)].copy()
 
 
 class Extractors:
@@ -145,17 +185,24 @@ class Extractors:
         self.mpnet = SentenceEmb(revs["mpnet"]["id"], revs["mpnet"]["revision"])
 
 
-def process_session(s: int, cfg: dict, ex: Extractors, labels: pd.DataFrame, data_dir: Path,
+def process_session(s: int, cfg: dict, ex: Extractors, src: Source, asr: "AsrPrep | None",
                     cache: Path, hf_dir: Path, revs: dict) -> int:
-    audio = load_audio(daicwoz.audio_path(data_dir, s))
-    segs, st = segment_session(s, daicwoz.load_transcript(data_dir, s), audio, cfg["segmentation"])
-    lab = labels.loc[s]
+    audio = load_audio(src.audio_path(s))
+    tr = src.transcript(s)
+    scfg = dict(cfg["segmentation"])
+    is_asr = src.name == "edaic"
+    st_extra = {}
+    if is_asr:
+        tr, st_extra = edaic.prepare_transcript(tr, audio, asr.detector, asr.smile, asr.templates, scfg)
+        scfg["span_max_gap_s"] = scfg["asr_span_gap_s"]
+    segs, st = segment_session(s, tr[["start_time", "stop_time", "speaker", "value"]], audio, scfg)
+    st.update(st_extra, source=src.name)
     rows = []
     for seg in segs:
         d = asdict(seg)
+        conf = float(tr.loc[seg.merged_from, "confidence"].mean()) if is_asr else None
         d.update(segment_id=seg.segment_id, start_s=seg.start_s, end_s=seg.end_s, dur_s=round(seg.dur_s, 3),
-                 split=lab["split"],
-                 phq8_score=int(lab["phq8_score"]), phq8_binary=int(lab["phq8_binary"]), gender=int(lab["gender"]))
+                 transcript_source="asr" if is_asr else "manual", asr_confidence=conf)
         rows.append(d)
     (cache / "segments").mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows, columns=SEG_COLS).to_parquet(cache / "segments" / f"{s}.parquet", index=False)
@@ -225,8 +272,91 @@ def upload_frames(api: HfApi, repo: str, hf_dir: Path, ledger: Path, revision: s
     log(f"uploaded {len(files)} frame/audio files")
 
 
-def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir: Path, revs: dict) -> int:
+def reuse_release(rcfg: dict, sessions: list[int], cache: Path) -> list[int]:
+    """Fill the per-session cache for ``sessions`` from an earlier release instead of reprocessing.
+
+    Used when the audio and transcript of those sessions are unchanged (checked with
+    scripts/compare_edaic_audio.py). Pooled vectors are copied exactly (float16 in, float16 out).
+    Frame and audio files are not touched here: the staging branch is created from the
+    release, so it already holds them."""
+    from huggingface_hub import snapshot_download
+
+    todo = [s for s in sessions if not (cache / "done" / f"{s}.json").exists()]
+    if not todo:
+        return []
+    root = Path(snapshot_download(rcfg["repo"], repo_type="dataset", revision=rcfg["revision"],
+                                  ignore_patterns=["*/frames/*", "audio/*"]))
+    man = json.loads((root / "manifest.json").read_text())
+    seg = pd.read_parquet(root / "segments.parquet")
+    have = set(seg.session_id)
+    missing = [s for s in todo if s not in have]
+    if missing:
+        raise SystemExit(f"reuse: sessions {missing} are not in {rcfg['repo']}@{rcfg['revision']}")
+    seg["transcript_source"], seg["asr_confidence"] = "manual", None
+    pos = {s: np.flatnonzero(seg.session_id.to_numpy() == s) for s in todo}
+
+    def layered(path: Path, name: str) -> np.ndarray:
+        t = pq.read_table(path)
+        cols = sorted(c for c in t.column_names if c.startswith(f"{name}_l"))
+        return np.stack([np.stack(t.column(c).to_numpy(zero_copy_only=False)) for c in cols], axis=1)
+
+    for d in ["segments", "egemaps", "text", "done", *SSL_KINDS]:
+        (cache / d).mkdir(parents=True, exist_ok=True)
+    pooled = {k: (layered(root / k / "pooled.parquet", "mean"), layered(root / k / "pooled.parquet", "std"))
+              for k in SSL_KINDS}
+    eg = pd.read_parquet(root / "egemaps" / "functionals.parquet")
+    rob = layered(root / "text" / "roberta_base.parquet", "mean")
+    mp = pq.read_table(root / "text" / "mpnet.parquet").column("emb").to_numpy(zero_copy_only=False)
+    for s in todo:
+        i = pos[s]
+        seg.iloc[i][SEG_COLS].to_parquet(cache / "segments" / f"{s}.parquet", index=False)
+        for k, (m, sd) in pooled.items():
+            np.savez(cache / k / f"{s}_pooled.npz", mean=m[i], std=sd[i])
+        eg.iloc[i].to_parquet(cache / "egemaps" / f"{s}.parquet", index=False)
+        np.save(cache / "text" / f"{s}_roberta.npy", rob[i])
+        np.save(cache / "text" / f"{s}_mpnet.npy", np.stack(mp[i]).astype(np.float32))
+        st = dict(man["segmentation_stats"][str(s)], source="daicwoz",
+                  reused_from=f"{rcfg['repo']}@{rcfg['revision']}")
+        (cache / "done" / f"{s}.json").write_text(json.dumps(st))
+    return todo
+
+
+def build_labels(cfg: dict, sources: dict[str, Source], session_source: dict[int, str]) -> pd.DataFrame:
+    """One row per session with every label column, from DAIC-WOZ and (if configured) E-DAIC."""
+    dl = daicwoz.load_labels(sources["daicwoz"].data_dir)
+    out = pd.DataFrame(index=pd.Index(sorted(session_source), name="session_id"))
+    out["daicwoz_split"] = dl["split"].reindex(out.index)
+    out["daicwoz_phq8_binary"] = dl["phq8_binary"].reindex(out.index).astype("Int64")
+    out["phq8_score"] = dl["phq8_score"].reindex(out.index)
+    out["gender"] = dl["gender"].reindex(out.index)
+    if "edaic" in sources:
+        el = edaic.load_labels(sources["edaic"].data_dir).reindex(out.index)
+        both = out["phq8_score"].notna() & el["phq8_score"].notna()
+        if (out.loc[both, "phq8_score"] != el.loc[both, "phq8_score"]).any():
+            raise SystemExit("DAIC-WOZ and E-DAIC PHQ-8 scores disagree")
+        out["phq8_score"] = out["phq8_score"].fillna(el["phq8_score"])
+        out["gender"] = out["gender"].fillna(el["gender"])
+        for c in ["edaic_split", "edaic_phq8_binary", "age", "ptsd_binary", "ptsd_severity",
+                  *[f"phq8_item_{k}" for k in range(1, 9)]]:
+            out[c] = el[c]
+    for c in LABEL_COLS:
+        if c not in out:
+            out[c] = None
+    out["split"] = out["daicwoz_split"]  # v1/v2 name, kept so existing code keeps working
+    out["agent"] = np.where(out.index >= 600, "ai", "woz")
+    out["phq8_score"] = out["phq8_score"].astype("Int64")
+    out["phq8_binary"] = (out["phq8_score"] >= 10).astype("Int64")  # one definition for every session
+    out["gender"] = out["gender"].astype("Int64")
+    return out[LABEL_COLS]
+
+
+def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir: Path, revs: dict,
+             labels: pd.DataFrame) -> int:
     seg = pd.concat([pd.read_parquet(cache / "segments" / f"{s}.parquet") for s in sessions], ignore_index=True)
+    seg = seg[[c for c in SEG_COLS if c in seg]].join(labels, on="session_id")
+    for c in SEG_COLS:  # caches written by older code lack the newest columns
+        if c not in seg:
+            seg[c] = "manual" if c == "transcript_source" else None
     ids = seg.segment_id.tolist()
     hf_dir.mkdir(parents=True, exist_ok=True)
     seg.to_parquet(hf_dir / "segments.parquet", index=False)
@@ -261,19 +391,30 @@ def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir:
         "n_segments": len(ids),
         "dataset_version": cfg["output"].get("dataset_version"),
     }
+    if cfg.get("edaic"):  # ship the speaker detector used on the ASR transcripts with the data it shaped
+        (hf_dir / "edaic").mkdir(parents=True, exist_ok=True)
+        (hf_dir / "edaic" / "ellie_detector.json").write_text((ROOT / cfg["edaic"]["ellie_detector"]).read_text())
+        manifest["edaic_intro"] = {s: {k: stats[str(s)].get(k) for k in ("interview_start_s", "intro_template", "intro_score")}
+                                   for s in sessions if stats[str(s)].get("source") == "edaic"}
     (hf_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
-    by_split = seg.groupby("split").session_id.nunique().to_dict()
-    n_dep = int(seg.groupby("session_id").phq8_binary.first().sum())
+    ses = seg.groupby("session_id").first()
+    n_dep = int(ses.phq8_binary.sum())
+    parts = []
+    for scheme in ["daicwoz_split", "edaic_split"]:
+        by = ses[scheme].value_counts().to_dict()
+        if by:
+            parts.append(f"{scheme.split('_')[0].replace('daicwoz', 'DAIC-WOZ').replace('edaic', 'E-DAIC')} splits: "
+                         f"train {by.get('train', 0)}, dev {by.get('dev', 0)}, test {by.get('test', 0)}")
     summary = (f"It covers {len(ids)} participant segments from {len(sessions)} sessions "
-               f"(train {by_split.get('train', 0)}, dev {by_split.get('dev', 0)}, test {by_split.get('test', 0)}; "
-               f"{n_dep} with PHQ-8 ≥ 10).")
+               f"({n_dep} with PHQ-8 ≥ 10; {'; '.join(parts)}).")
     if len(sessions) <= 10:
         summary += (f" Sessions: {', '.join(map(str, sessions))}. This is a small test batch for exercising the "
                     "pipeline and probe code, far too small for meaningful results.")
     card = (ROOT / "scripts" / "dataset_card.md").read_text()
     for k, v in {"{{SUMMARY}}": summary, "{{REPO}}": cfg["output"]["hf_repo"],
-                 "{{TITLE}}": "DAIC-WOZ segment embeddings" + (" (sample)" if len(sessions) <= 10 else "")}.items():
+                 "{{TITLE}}": ("DAIC-WOZ / E-DAIC segment embeddings" if "edaic" in cfg else "DAIC-WOZ segment embeddings")
+                 + (" (sample)" if len(sessions) <= 10 else "")}.items():
         card = card.replace(k, v)
     (hf_dir / "README.md").write_text(card)
     return len(ids)
@@ -292,17 +433,27 @@ def main() -> None:
 
     cfg_text = Path(args.config).read_text()
     cfg = yaml.safe_load(cfg_text)
-    dcfg, ocfg = cfg["dataset"], cfg["output"]
-    data_dir = ROOT / dcfg["data_dir"]
+    dcfg, ocfg, ecfg = cfg["dataset"], cfg["output"], cfg.get("edaic")
     out_dir = ROOT / ocfg["dir"]
     hf_dir, cache = out_dir / "hf", out_dir / "cache"
     cache.mkdir(parents=True, exist_ok=True)
-    base_url = dcfg["base_url"]
 
-    daicwoz.fetch_meta(base_url, data_dir)
-    labels = daicwoz.load_labels(data_dir)
-    sessions = sorted(labels.index) if dcfg["sessions"] == "all" else list(dcfg["sessions"])
-    sessions = [int(s) for s in sessions if s not in set(dcfg["exclude"])]
+    sources = {"daicwoz": Source("daicwoz", daicwoz, dcfg["base_url"], ROOT / dcfg["data_dir"])}
+    daicwoz.fetch_meta(dcfg["base_url"], sources["daicwoz"].data_dir)
+    dl = daicwoz.load_labels(sources["daicwoz"].data_dir)
+    dsess = sorted(dl.index) if dcfg["sessions"] == "all" else list(dcfg["sessions"])
+    session_source = {int(s): "daicwoz" for s in dsess if s not in set(dcfg["exclude"])}
+    if ecfg:
+        sources["edaic"] = Source("edaic", edaic, ecfg["base_url"], ROOT / ecfg["data_dir"])
+        edaic.fetch_meta(ecfg["base_url"], sources["edaic"].data_dir)
+        el = edaic.load_labels(sources["edaic"].data_dir)
+        ai = sorted(s for s in el.index if s >= 600) if ecfg["ai_sessions"] == "all" else list(ecfg["ai_sessions"])
+        for s in [*ecfg.get("asr_sessions", []), *ai]:
+            if int(s) in session_source:
+                raise SystemExit(f"session {s} is listed for both DAIC-WOZ and E-DAIC")
+            session_source[int(s)] = "edaic"
+    sessions = sorted(session_source)
+    labels = build_labels(cfg, sources, session_source)
     todo = sessions
     if args.shard:
         i, n = map(int, args.shard.split("/"))
@@ -318,33 +469,43 @@ def main() -> None:
     if api:
         ensure_private_repo(api, repo, ocfg["private"])
         if revision:
-            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True)
+            # start the staging branch from the reused release, so its frame and audio files are already there
+            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True,
+                              revision=(cfg.get("reuse") or {}).get("revision"))
+
+    if cfg.get("reuse") and not args.assemble_only:
+        rs = [s for s in todo if session_source[s] == "daicwoz"]
+        got = reuse_release(cfg["reuse"], rs, cache)
+        if got:
+            log(f"reused {len(got)} sessions from {cfg['reuse']['repo']}@{cfg['reuse']['revision']}")
 
     pending = [s for s in todo if not (cache / "done" / f"{s}.json").exists()]
     log(f"{len(todo) - len(pending)} already done, {len(pending)} to process")
     if pending and not args.assemble_only:
         ex = Extractors(revs)
+        asr = AsrPrep(ecfg, sources["edaic"], ex.egemaps) if any(session_source[s] == "edaic" for s in pending) else None
         pool = ThreadPoolExecutor(max_workers=1)
-        fut = pool.submit(fetch_with_retry, base_url, data_dir, pending[0])
+        src_of = {s: sources[session_source[s]] for s in pending}
+        fut = pool.submit(fetch_with_retry, src_of[pending[0]], pending[0])
         t_start, n_segs = time.time(), 0
         for j, s in enumerate(pending):
             try:
                 fut.result()
                 fetch_err = None
-            except zipfile.BadZipFile as e:  # the server's copy is broken: record it and move on
+            except FETCH_ERRORS as e:  # the server's copy is broken or missing: record it and move on
                 fetch_err = e
             if j + 1 < len(pending):
-                fut = pool.submit(fetch_with_retry, base_url, data_dir, pending[j + 1])
+                fut = pool.submit(fetch_with_retry, src_of[pending[j + 1]], pending[j + 1])
             if fetch_err is not None:
                 (cache / "failed").mkdir(exist_ok=True)
                 (cache / "failed" / f"{s}.json").write_text(json.dumps({"reason": f"download: {fetch_err!r}"}))
                 log(f"session {s} skipped: source zip unreadable ({fetch_err!r})")
                 continue
             t0 = time.time()
-            n = process_session(s, cfg, ex, labels, data_dir, cache, hf_dir, revs)
+            n = process_session(s, cfg, ex, src_of[s], asr, cache, hf_dir, revs)
             n_segs += n
             if not dcfg.get("keep_wav", True):
-                daicwoz.audio_path(data_dir, s).unlink(missing_ok=True)
+                src_of[s].audio_path(s).unlink(missing_ok=True)
             el = time.time() - t_start
             eta = el / (j + 1) * (len(pending) - j - 1)
             log(f"session {s} ({j + 1}/{len(pending)}): {n} segments in {time.time() - t0:.0f}s; "
@@ -368,7 +529,7 @@ def main() -> None:
     if missing:
         log(f"not assembling: {len(missing)} sessions unfinished, e.g. {missing[:5]}")
         sys.exit(1)
-    n = assemble(cfg, cfg_text, sessions, cache, hf_dir, revs)
+    n = assemble(cfg, cfg_text, sessions, cache, hf_dir, revs, labels)
     log(f"assembled {hf_dir} ({n} segments, {len(sessions)} sessions)")
     if api:
         api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=str(hf_dir), revision=revision,

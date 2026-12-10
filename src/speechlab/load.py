@@ -19,8 +19,12 @@ in the same row order as ``segments.parquet``.
     wav, sr = ds.audio("303_0000_0")                      # segment clip (needs audio=True)
     full, sr = ds.session_audio(303)                      # whole interview incl. Ellie
 
+    lab = ds.sessions()                                   # one row of labels per session
+    tr = ds.split_mask("train", scheme="edaic")           # segment rows in E-DAIC train
+
 Dataset versions are git tags on the HF repo: ``revision="v1.0"`` (short turns dropped,
-no audio) or ``revision="v2.0"`` (short turns merged, audio included).
+no audio), ``revision="v2.0"`` (short turns merged, audio included) or ``revision="v3.0"``
+(adds E-DAIC: AI-agent sessions, both split schemes, extra labels).
 """
 
 from __future__ import annotations
@@ -70,6 +74,27 @@ class EmbeddingDataset:
 
     def segments(self) -> pd.DataFrame:
         return pd.read_parquet(self.root / "segments.parquet")
+
+    def sessions(self) -> pd.DataFrame:
+        """One row per session: every session-level column of ``segments()`` (labels, splits, agent)."""
+        seg = self.segments()
+        cols = ["split", "daicwoz_split", "edaic_split", "agent", "phq8_score", "phq8_binary",
+                "daicwoz_phq8_binary", "edaic_phq8_binary", "gender", "age", "ptsd_binary", "ptsd_severity",
+                *[f"phq8_item_{k}" for k in range(1, 9)]]
+        out = seg.groupby("session_id")[[c for c in cols if c in seg]].first()
+        out.insert(0, "n_segments", seg.groupby("session_id").size())
+        out.insert(1, "speech_s", seg.groupby("session_id").dur_s.sum().round(2))
+        return out
+
+    def split_mask(self, split: str, scheme: str = "daicwoz") -> np.ndarray:
+        """Boolean mask over segment rows for one split. ``scheme``: "daicwoz" (AVEC 2017 splits,
+        WoZ sessions only) or "edaic" (AVEC 2019 splits; test is AI-agent sessions only).
+        Versions before v3.0 only have the DAIC-WOZ ``split`` column."""
+        seg = self.segments()
+        col = {"daicwoz": "daicwoz_split" if "daicwoz_split" in seg else "split", "edaic": "edaic_split"}[scheme]
+        if col not in seg:
+            raise ValueError(f"this dataset version has no {scheme} splits")
+        return (seg[col] == split).to_numpy()
 
     @cached_property
     def segment_ids(self) -> list[str]:

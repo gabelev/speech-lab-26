@@ -17,6 +17,11 @@ Rules (see configs/*.yaml for values):
    audio. Transcript text is divided between the pieces in proportion to time
    (``text_split_approx`` = True), since word timings are not available.
 
+ASR transcripts (E-DAIC) have no Ellie rows of their own: the caller marks rows detected as
+Ellie's voice as Ellie, adds a marker row at the detected interview start (speechlab.intro),
+and sets ``span_max_gap_s`` so that turns further apart than that are spliced rather than
+spanned (an unseen Ellie turn could sit in the gap).
+
 A segment is a list of ``intervals`` (start, end) in session time; its audio is the
 concatenation of those slices and ``dur_s`` is their total length.
 ``segment_id = f"{session}_{turn_idx:04d}_{sub_idx}"`` is the join key for all tables.
@@ -93,9 +98,12 @@ def _participant_turns(tr: pd.DataFrame) -> tuple[list[_Turn], dict]:
     return turns, {"rows_pre_interview": pre, "rows_nonpositive": nonpos}
 
 
-def _join(a: _Turn, b: _Turn) -> _Turn:
-    """a precedes b in time."""
-    if b.first_pos == a.last_pos + 1:  # no Ellie row between: one contiguous span
+def _join(a: _Turn, b: _Turn, span_max_gap_s: float | None = None) -> _Turn:
+    """a precedes b in time. With ``span_max_gap_s`` (ASR transcripts, where Ellie's turns
+    are not in the transcript) a gap longer than that is spliced even with no Ellie row between."""
+    gap = b.intervals[0][0] - a.intervals[-1][1]
+    if b.first_pos == a.last_pos + 1 and (span_max_gap_s is None or gap <= span_max_gap_s):
+        # no Ellie row (and, for ASR, no room for an unseen Ellie turn) between: one contiguous span
         iv = a.intervals[:-1] + [(a.intervals[-1][0], b.intervals[0][1])] + b.intervals[1:]
         spliced = a.spliced or b.spliced
     else:  # splice, leaving Ellie's audio out
@@ -105,7 +113,8 @@ def _join(a: _Turn, b: _Turn) -> _Turn:
                  a.n_short + b.n_short, spliced)
 
 
-def merge_short_turns(tr: pd.DataFrame, min_dur_s: float) -> tuple[list[_Turn], dict]:
+def merge_short_turns(tr: pd.DataFrame, min_dur_s: float,
+                      span_max_gap_s: float | None = None) -> tuple[list[_Turn], dict]:
     """Fold every turn shorter than ``min_dur_s`` into its nearest participant neighbour.
     Returns (turns, info) where info lists the dropped rows by reason."""
     turns, info = _participant_turns(tr)
@@ -119,9 +128,9 @@ def merge_short_turns(tr: pd.DataFrame, min_dur_s: float) -> tuple[list[_Turn], 
         gap_prev = t.intervals[0][0] - turns[k - 1].intervals[-1][1] if k > 0 else np.inf
         gap_next = turns[k + 1].intervals[0][0] - t.intervals[-1][1] if k + 1 < len(turns) else np.inf
         if gap_prev <= gap_next:
-            turns[k - 1: k + 1] = [_join(turns[k - 1], t)]
+            turns[k - 1: k + 1] = [_join(turns[k - 1], t, span_max_gap_s)]
         else:
-            turns[k: k + 2] = [_join(t, turns[k + 1])]
+            turns[k: k + 2] = [_join(t, turns[k + 1], span_max_gap_s)]
     return turns, info
 
 
@@ -176,7 +185,7 @@ def _concat(audio: np.ndarray, intervals) -> np.ndarray:
 
 def segment_session(session_id: int, tr: pd.DataFrame, audio: np.ndarray, cfg: dict) -> tuple[list[Segment], dict]:
     audio_dur = len(audio) / SR
-    turns, info = merge_short_turns(tr, cfg["min_dur_s"])
+    turns, info = merge_short_turns(tr, cfg["min_dur_s"], cfg.get("span_max_gap_s"))
     segs: list[Segment] = []
     for turn_idx, t in enumerate(turns):
         iv = [(s, min(e, audio_dur)) for s, e in t.intervals if s < audio_dur]

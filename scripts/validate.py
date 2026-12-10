@@ -71,6 +71,16 @@ def main() -> None:
         per_session = lambda f: "/frames/" in f or f.startswith("audio/")  # noqa: E731
         sessions = sorted({Path(f).stem for f in files if "/frames/" in f})
         keep = sessions if args.frame_sessions < 0 else sessions[: args.frame_sessions]
+        if args.frame_sessions >= 0:  # v3: also one recovered WoZ (ASR) session and one AI-agent session
+            from huggingface_hub import hf_hub_download
+
+            s0 = pd.read_parquet(hf_hub_download(args.hf, "segments.parquet", repo_type="dataset",
+                                                 revision=args.revision))
+            if "transcript_source" in s0:
+                ses = s0.groupby("session_id")[["transcript_source"]].first()
+                for m in [(ses.transcript_source == "asr") & (ses.index < 600), ses.index >= 600]:
+                    if m.any() and str(ses.index[m][0]) in sessions:
+                        keep.append(str(ses.index[m][0]))
         allow = [f for f in files if not per_session(f) or Path(f).stem in keep]
         root = Path(snapshot_download(args.hf, repo_type="dataset", revision=args.revision, allow_patterns=allow))
     else:
@@ -142,6 +152,31 @@ def main() -> None:
         n_short = man["config"]["segmentation"]["min_dur_s"]
         print(f"  info {int((seg.dur_s < n_short).sum())} segments shorter than {n_short} s "
               f"(sessions whose only turn is short); {int(seg.spliced.sum())} spliced")
+
+    # v3: E-DAIC columns and labels
+    if "transcript_source" in seg.columns:
+        ses = seg.groupby("session_id").first()
+        need = ["daicwoz_split", "edaic_split", "agent", "phq8_score", "phq8_binary", "edaic_phq8_binary",
+                "daicwoz_phq8_binary", "gender", "age", "ptsd_binary", "ptsd_severity", "asr_confidence"]
+        check(all(c in seg for c in need), "v3 label columns present")
+        check(bool((ses.phq8_binary == (ses.phq8_score >= 10).astype(int)).all()), "phq8_binary == (phq8_score >= 10)")
+        check(bool((ses.agent == np.where(ses.index >= 600, "ai", "woz")).all()), "agent matches session id range")
+        check(bool(ses.edaic_split.notna().all()) and bool(ses.loc[ses.index >= 600, "daicwoz_split"].isna().all()),
+              "every session has an E-DAIC split; AI sessions have no DAIC-WOZ split")
+        items = ses[[f"phq8_item_{k}" for k in range(1, 9)]]
+        has = items.notna().all(axis=1)
+        check(bool((items[has].sum(axis=1) == ses.loc[has, "phq8_score"]).all()),
+              f"PHQ-8 items sum to the score ({int(has.sum())} sessions with items)")
+        asr = seg.transcript_source == "asr"
+        check(bool(seg.loc[asr, "asr_confidence"].notna().all() and seg.loc[~asr, "asr_confidence"].isna().all()),
+              "asr_confidence set exactly for ASR-transcript segments")
+        intro = man.get("edaic_intro", {})
+        sc = [v["intro_score"] for v in intro.values()]
+        if sc:
+            print(f"  info E-DAIC interview start found by template match in {len(sc)} sessions; "
+                  f"score min {min(sc):.2f}, median {np.median(sc):.2f}")
+        print(f"  info sessions: {ses.agent.value_counts().to_dict()}; transcripts: "
+              f"{ses.transcript_source.value_counts().to_dict()}")
 
     # audio: clip == model input length, and == the matching slice of the session FLAC
     clip_dir = root / "audio" / "segments"
