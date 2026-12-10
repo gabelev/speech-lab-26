@@ -27,10 +27,13 @@ def test_asr_gap_rule_span_vs_splice():
 
 
 class StubDetector:
-    threshold = 0.5
+    threshold, threshold_short, short_s = 0.5, 0.9, 1.0
 
     def __init__(self, p):
         self.p = p
+
+    def is_ellie(self, p, d):
+        return np.asarray(p) > np.where(np.asarray(d) < self.short_s, self.threshold_short, self.threshold)
 
     def proba(self, X):
         return np.array(self.p[: len(X)], dtype=float)
@@ -54,6 +57,7 @@ def test_prepare_transcript_marks_intro_ellie_and_bad_rows():
     det = StubDetector([0.9, 0.9, 0.1, 0.2])
     t, info = edaic.prepare_transcript(tr, audio, det, stub_smile, {"intro": tone}, CFG)
     assert info["asr_rows_bad_timing"] == 1 and abs(info["interview_start_s"] - 20.0) < 0.05
+    assert info["intro_method"] == "template"  # no transcriber given
     assert info["asr_rows_ellie"] == 1  # the 2.0 s setup row stays participant (pre-interview)
     segs, st = segment_session(600, t[["start_time", "stop_time", "speaker", "value"]], audio, CFG)
     assert len(st["rows_pre_interview"]) == 1
@@ -91,3 +95,19 @@ def test_fetch_session_streams_only_audio_and_transcript(tmp_path, monkeypatch):
     assert sorted(p.name for p in d.iterdir()) == ["601_AUDIO.wav", "601_Transcript.csv"]
     t = edaic.load_transcript(tmp_path, 601)
     assert t.iloc[0].to_dict()["value"] == "hi" and t.iloc[0]["speaker"] == "Participant"
+
+
+def test_text_intro_detection_takes_first_phrase_and_overlaps_windows():
+    from speechlab.intro import find_intro_by_text
+
+    audio = np.zeros(120 * SR, np.float32)
+    calls = []
+
+    def fake(x, _n=[0]):
+        k = len(calls)
+        calls.append(k)
+        # window starting at 20 s (k == 2 with 10 s steps) holds the greeting 3 s in
+        return [(0.0, 2.0, "setting things up")] + ([(3.0, 6.0, " Hi, I'm Ellie. Thanks for coming in today.")] if k == 2 else [])
+
+    r = find_intro_by_text(audio, fake)
+    assert r["start_s"] == 23.0 and r["phrase"] == "i'm ellie" and len(calls) == 3

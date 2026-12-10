@@ -66,3 +66,58 @@ def find_interview_start(audio: np.ndarray, templates: dict[str, np.ndarray], ma
         if best is None or sc > best["score"]:
             best = {"template": name, "start_s": st, "score": sc, "margin": mg}
     return best
+
+
+# ---- text-based detection (preferred) ----------------------------------------------------
+# Ellie's opening differs between recording periods, and spectrogram matches of the two
+# versions score too close to wrong matches to be trusted on their own. Her opening words
+# are fixed, though, so the robust signal is ASR text: transcribe the start of the session
+# in 30 s windows and take the first window segment that contains one of these phrases.
+INTRO_PHRASES = ("i'm ellie", "im ellie", "i am ellie", "hi i'm ali", "hi i'm allie", "hi i'm elly",
+                 "created to talk to people", "safe and secure environment", "thanks for coming in today",
+                 "nice to have you here today", "think of me as a friend", "i'm not a therapist")
+
+
+class WhisperTranscriber:
+    """Whisper ASR with segment timestamps on <= 30 s windows (English)."""
+
+    def __init__(self, model_id: str, revision: str):
+        import torch
+        from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+        self.torch = torch
+        self.proc = WhisperProcessor.from_pretrained(model_id, revision=revision)
+        self.model = WhisperForConditionalGeneration.from_pretrained(model_id, revision=revision).eval()
+
+    def __call__(self, x: np.ndarray) -> list[tuple[float, float, str]]:
+        feats = self.proc(x, sampling_rate=SR, return_tensors="pt").input_features
+        with self.torch.inference_mode():
+            ids = self.model.generate(feats, language="en", task="transcribe", return_timestamps=True)
+        out = self.proc.decode(ids[0], output_offsets=True, skip_special_tokens=True)
+        return [(o["timestamp"][0], o["timestamp"][1] or len(x) / SR, o["text"]) for o in out["offsets"]]
+
+
+def find_intro_by_text(audio: np.ndarray, transcribe, max_s: float = 600.0, window_s: float = 30.0,
+                       step_s: float = 10.0) -> dict | None:
+    """Start time of the first ASR segment holding an intro phrase, or None if none is found.
+    Windows overlap (``step_s`` < ``window_s``) so a phrase cut at one window's edge is whole in the next."""
+    t = 0.0
+    while t < min(max_s, len(audio) / SR):
+        x = audio[int(t * SR): int((t + window_s) * SR)]
+        for a, b, text in transcribe(x):
+            low = " ".join(text.lower().replace(",", " ").replace(".", " ").split())
+            hit = next((p for p in INTRO_PHRASES if p in low), None)
+            if hit:
+                return {"start_s": t + a, "phrase": hit, "method": "asr"}
+        t += step_s
+    return None
+
+
+def interview_start(audio: np.ndarray, transcribe, templates: dict[str, np.ndarray], max_s: float = 600.0) -> dict:
+    """Text detection first; spectrogram template match as the fallback. Returns
+    {start_s, method ("asr" or "template"), detail (phrase or template name), score (template only)}."""
+    r = find_intro_by_text(audio, transcribe, max_s) if transcribe is not None else None
+    if r:
+        return {"start_s": r["start_s"], "method": "asr", "detail": r["phrase"], "score": None}
+    m = find_interview_start(audio, templates, max_s)
+    return {"start_s": m["start_s"], "method": "template", "detail": m["template"], "score": m["score"]}

@@ -111,7 +111,8 @@ def load_labels(data_dir: Path) -> pd.DataFrame:
     return out.join(det, how="left")
 
 
-def prepare_transcript(tr: pd.DataFrame, audio, detector, smile, templates: dict, cfg: dict) -> tuple[pd.DataFrame, dict]:
+def prepare_transcript(tr: pd.DataFrame, audio, detector, smile, templates: dict, cfg: dict,
+                       transcribe=None) -> tuple[pd.DataFrame, dict]:
     """Turn an ASR transcript into the speaker-labelled form segment.py expects.
 
     1. Rows with broken timing (longer than ``asr_max_row_s`` at under ``asr_min_wps`` words/s,
@@ -120,9 +121,10 @@ def prepare_transcript(tr: pd.DataFrame, audio, detector, smile, templates: dict
     2. Rows whose audio the Ellie detector scores above its threshold are relabelled "Ellie",
        so they are left out of segments and separate the participant turns around them.
     3. A zero-length "Ellie" marker row is added where Ellie's opening line is found in the
-       audio, so the setup chatter before it is dropped like DAIC-WOZ's pre-interview rows.
+       audio (Whisper text search, else a spectrogram template match: speechlab.intro), so the
+       setup chatter before it is dropped like DAIC-WOZ's pre-interview rows.
     """
-    from speechlab.intro import find_interview_start
+    from speechlab.intro import interview_start
     from speechlab.speaker import row_features
 
     t = tr.sort_values("start_time", kind="stable").reset_index(drop=True).copy()
@@ -134,14 +136,16 @@ def prepare_transcript(tr: pd.DataFrame, audio, detector, smile, templates: dict
     t["start_time"] = t["start_time"].where(t["start_time"] >= prev_end, prev_end)
     p = detector.proba(row_features(smile, audio, t)) if len(t) else []
     t["p_ellie"] = p
-    intro = find_interview_start(audio, templates, cfg.get("intro_search_s", 600.0))
+    intro = interview_start(audio, transcribe, templates, cfg.get("intro_search_s", 600.0))
     # rows before the interview start stay "Participant" so the marker is the first Ellie row and
     # they are all counted as pre-interview (setup) rows, whoever is speaking
-    t.loc[(t["p_ellie"] > detector.threshold) & (t["start_time"] >= intro["start_s"]), "speaker"] = "Ellie"
+    ellie = detector.is_ellie(t["p_ellie"].to_numpy(), (t["stop_time"] - t["start_time"]).to_numpy()) if len(t) else []
+    t.loc[ellie & (t["start_time"] >= intro["start_s"]), "speaker"] = "Ellie"
     marker = pd.DataFrame([{"start_time": intro["start_s"], "stop_time": intro["start_s"], "speaker": "Ellie",
                             "value": "", "confidence": float("nan"), "p_ellie": float("nan")}])
     t = pd.concat([marker, t], ignore_index=True).sort_values("start_time", kind="stable").reset_index(drop=True)
-    info = {"interview_start_s": round(float(intro["start_s"]), 2), "intro_template": intro["template"],
-            "intro_score": round(float(intro["score"]), 3), "asr_rows": int(len(tr)),
+    info = {"interview_start_s": round(float(intro["start_s"]), 2), "intro_method": intro["method"],
+            "intro_detail": intro["detail"],
+            "intro_score": None if intro["score"] is None else round(float(intro["score"]), 3), "asr_rows": int(len(tr)),
             "asr_rows_bad_timing": int(bad.sum()), "asr_rows_ellie": int((t["speaker"] == "Ellie").sum() - 1)}
     return t, info

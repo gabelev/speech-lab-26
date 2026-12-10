@@ -36,21 +36,26 @@ def row_features(smile, audio: np.ndarray, rows: pd.DataFrame) -> np.ndarray:
 
 
 class EllieDetector:
-    def __init__(self, mean, scale, coef, intercept, threshold: float = 0.5, meta: dict | None = None):
+    def __init__(self, mean, scale, coef, intercept, threshold: float = 0.5, meta: dict | None = None,
+                 threshold_short: float = 0.9, short_s: float = 1.0):
         self.mean, self.scale = np.asarray(mean), np.asarray(scale)
         self.coef, self.intercept = np.asarray(coef), float(intercept)
-        self.threshold = threshold
+        # Rows shorter than short_s ("yes", "no", "mhm") give noisier functionals, so they need a
+        # higher score: at 0.5 they flagged 16% of participant short answers, at 0.9 2%.
+        self.threshold, self.threshold_short, self.short_s = threshold, threshold_short, short_s
         self.meta = meta or {}
 
     @classmethod
     def load(cls, path: str | Path) -> "EllieDetector":
         d = json.loads(Path(path).read_text())
-        return cls(d["mean"], d["scale"], d["coef"], d["intercept"], d.get("threshold", 0.5), d.get("meta"))
+        return cls(d["mean"], d["scale"], d["coef"], d["intercept"], d.get("threshold", 0.5), d.get("meta"),
+                   d.get("threshold_short", 0.9), d.get("short_s", 1.0))
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps({
             "mean": self.mean.tolist(), "scale": self.scale.tolist(), "coef": self.coef.tolist(),
-            "intercept": self.intercept, "threshold": self.threshold, "meta": self.meta}, indent=1))
+            "intercept": self.intercept, "threshold": self.threshold,
+            "threshold_short": self.threshold_short, "short_s": self.short_s, "meta": self.meta}, indent=1))
 
     def proba(self, X: np.ndarray) -> np.ndarray:
         """P(Ellie) per row; NaN where features are missing."""
@@ -58,3 +63,9 @@ class EllieDetector:
         p = 1 / (1 + np.exp(-(z @ self.coef + self.intercept)))
         p[np.isnan(X).any(axis=1)] = np.nan
         return p
+
+    def is_ellie(self, p: np.ndarray, dur_s: np.ndarray) -> np.ndarray:
+        """Decision per row from P(Ellie) and the row's length (NaN scores are never Ellie)."""
+        p, dur_s = np.asarray(p, dtype=float), np.asarray(dur_s, dtype=float)
+        thr = np.where(dur_s < self.short_s, self.threshold_short, self.threshold)
+        return np.nan_to_num(p, nan=0.0) > thr

@@ -160,11 +160,13 @@ class AsrPrep:
     """What ASR (E-DAIC) transcripts need before segmentation: the Ellie-voice detector and
     reference clips of Ellie's opening line, cut from sessions named in the config."""
 
-    def __init__(self, ecfg: dict, src: Source, smile):
+    def __init__(self, ecfg: dict, src: Source, smile, whisper_rev: dict):
+        from speechlab.intro import WhisperTranscriber
         from speechlab.speaker import EllieDetector
 
         self.detector = EllieDetector.load(ROOT / ecfg["ellie_detector"])
         self.smile = smile
+        self.transcribe = WhisperTranscriber(whisper_rev["id"], whisper_rev["revision"])
         self.templates = {}
         for name, (s, a, b) in ecfg["intro_templates"].items():
             fetch_with_retry(src, int(s))
@@ -193,7 +195,8 @@ def process_session(s: int, cfg: dict, ex: Extractors, src: Source, asr: "AsrPre
     is_asr = src.name == "edaic"
     st_extra = {}
     if is_asr:
-        tr, st_extra = edaic.prepare_transcript(tr, audio, asr.detector, asr.smile, asr.templates, scfg)
+        tr, st_extra = edaic.prepare_transcript(tr, audio, asr.detector, asr.smile, asr.templates, scfg,
+                                                asr.transcribe)
         scfg["span_max_gap_s"] = scfg["asr_span_gap_s"]
     segs, st = segment_session(s, tr[["start_time", "stop_time", "speaker", "value"]], audio, scfg)
     st.update(st_extra, source=src.name)
@@ -394,7 +397,8 @@ def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir:
     if cfg.get("edaic"):  # ship the speaker detector used on the ASR transcripts with the data it shaped
         (hf_dir / "edaic").mkdir(parents=True, exist_ok=True)
         (hf_dir / "edaic" / "ellie_detector.json").write_text((ROOT / cfg["edaic"]["ellie_detector"]).read_text())
-        manifest["edaic_intro"] = {s: {k: stats[str(s)].get(k) for k in ("interview_start_s", "intro_template", "intro_score")}
+        manifest["edaic_intro"] = {s: {k: stats[str(s)].get(k) for k in ("interview_start_s", "intro_method",
+                                                                         "intro_detail", "intro_score")}
                                    for s in sessions if stats[str(s)].get("source") == "edaic"}
     (hf_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
@@ -470,8 +474,10 @@ def main() -> None:
         ensure_private_repo(api, repo, ocfg["private"])
         if revision:
             # start the staging branch from the reused release, so its frame and audio files are already there
-            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True,
-                              revision=(cfg.get("reuse") or {}).get("revision"))
+            base = (cfg.get("reuse") or {}).get("revision")
+            if base:  # the branch API wants a commit, not a tag
+                base = api.dataset_info(repo, revision=base).sha
+            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True, revision=base)
 
     if cfg.get("reuse") and not args.assemble_only:
         rs = [s for s in todo if session_source[s] == "daicwoz"]
@@ -483,7 +489,7 @@ def main() -> None:
     log(f"{len(todo) - len(pending)} already done, {len(pending)} to process")
     if pending and not args.assemble_only:
         ex = Extractors(revs)
-        asr = AsrPrep(ecfg, sources["edaic"], ex.egemaps) if any(session_source[s] == "edaic" for s in pending) else None
+        asr = AsrPrep(ecfg, sources["edaic"], ex.egemaps, revs["whisper_small"]) if any(session_source[s] == "edaic" for s in pending) else None
         pool = ThreadPoolExecutor(max_workers=1)
         src_of = {s: sources[session_source[s]] for s in pending}
         fut = pool.submit(fetch_with_retry, src_of[pending[0]], pending[0])

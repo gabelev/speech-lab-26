@@ -171,10 +171,9 @@ def main() -> None:
         check(bool(seg.loc[asr, "asr_confidence"].notna().all() and seg.loc[~asr, "asr_confidence"].isna().all()),
               "asr_confidence set exactly for ASR-transcript segments")
         intro = man.get("edaic_intro", {})
-        sc = [v["intro_score"] for v in intro.values()]
-        if sc:
-            print(f"  info E-DAIC interview start found by template match in {len(sc)} sessions; "
-                  f"score min {min(sc):.2f}, median {np.median(sc):.2f}")
+        if intro:
+            meth = pd.Series([v.get("intro_method", "template") for v in intro.values()]).value_counts().to_dict()
+            print(f"  info E-DAIC interview start found in {len(intro)} sessions by: {meth}")
         print(f"  info sessions: {ses.agent.value_counts().to_dict()}; transcripts: "
               f"{ses.transcript_source.value_counts().to_dict()}")
 
