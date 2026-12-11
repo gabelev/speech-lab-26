@@ -4,7 +4,7 @@ dataset:
   base_url: https://dcapswoz.ict.usc.edu/wwwdaicwoz/
   data_dir: data/daicwoz
   sessions: all
-  exclude: [318, 321, 341, 342, 362, 373, 394, 398, 444, 451, 458, 460, 480]
+  exclude: [318, 321, 341, 342, 362, 373, 394, 398, 440, 444, 451, 458, 460, 480]   # 440: truncated DAIC-WOZ zip, taken from E-DAIC instead
   keep_wav: false        # delete each session's WAV after extraction to save disk
 
 segmentation:
