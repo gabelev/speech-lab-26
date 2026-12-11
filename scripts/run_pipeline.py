@@ -12,6 +12,10 @@ With ``output.frames_upload_every: N`` and ``--push``, frame-level files and aud
 uploaded to the HF repo every N sessions and deleted locally. Otherwise they stay in the
 output folder and are uploaded with everything else at the end.
 
+``output.bulk_store: gs://<bucket>/<prefix>`` sends those frame and audio files to
+a private bucket instead of the HF repo (for when the HF org's storage is full); the manifest
+lists them and ``EmbeddingDataset.from_hub`` fetches them from there.
+
 ``output.hf_revision`` (e.g. ``v2``) sends every upload to that branch of the repo instead
 of ``main``, so a release can be staged without touching what users load by default;
 ``scripts/promote_release.py`` then copies it onto ``main`` and tags it.
@@ -56,6 +60,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from speechlab import daicwoz, edaic, store  # noqa: E402
 from speechlab.segment import Segment, segment_session, slice_audio  # noqa: E402
+from speechlab.bulkstore import BulkStore  # noqa: E402
 
 SSL_KINDS = {"whisper_small": "whisper", "hubert_base": "hubert"}
 # Per-segment columns written to the per-session cache. Session-level labels are joined in
@@ -262,20 +267,32 @@ def ensure_private_repo(api: HfApi, repo: str, private: bool) -> None:
 INCREMENTAL = ["*/frames/*.safetensors", "audio/sessions/*.flac", "audio/segments/*.parquet"]
 
 
-def upload_frames(api: HfApi, repo: str, hf_dir: Path, ledger: Path, revision: str | None = None) -> None:
-    """Upload per-session frame and audio files, then delete them locally."""
+def upload_frames(api: HfApi, repo: str, hf_dir: Path, ledger: Path, revision: str | None = None,
+                  bulk: "BulkStore | None" = None) -> None:
+    """Upload per-session frame and audio files, then delete them locally.
+
+    With a bulk store (``output.bulk_store``) they go to that bucket instead of the HF repo and
+    are listed in <cache>/bulk_files.txt, which ``assemble`` writes into the manifest."""
     files = sorted(p for pat in INCREMENTAL for p in hf_dir.glob(pat))
     if not files:
         return
     n_sessions = len({p.stem for p in files})
-    api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=str(hf_dir), revision=revision,
-                      allow_patterns=INCREMENTAL,
-                      commit_message=f"Frame-level outputs and audio for {n_sessions} sessions")
+    if bulk:
+        with (ledger.parent / "bulk_files.txt").open("a") as f:
+            for p in files:
+                rel = str(p.relative_to(hf_dir))
+                bulk.upload(p, rel)
+                f.write(rel + "\n")
+                f.flush()
+    else:
+        api.upload_folder(repo_id=repo, repo_type="dataset", folder_path=str(hf_dir), revision=revision,
+                          allow_patterns=INCREMENTAL,
+                          commit_message=f"Frame-level outputs and audio for {n_sessions} sessions")
     with ledger.open("a") as f:
         for p in files:
             f.write(str(p.relative_to(hf_dir)) + "\n")
             p.unlink()
-    log(f"uploaded {len(files)} frame/audio files")
+    log(f"uploaded {len(files)} frame/audio files" + (f" to {bulk.uri}" if bulk else ""))
 
 
 def reuse_release(rcfg: dict, sessions: list[int], cache: Path) -> list[int]:
@@ -404,6 +421,10 @@ def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir:
                                                                          "intro_detail", "intro_score",
                                                                          "source_audio")}
                                    for s in sessions if stats[str(s)].get("source") == "edaic"}
+    bulk_list = cache / "bulk_files.txt"
+    if bulk_list.exists():  # frame/audio files that went to the overflow bucket instead of the HF repo
+        manifest["bulk_store"] = {"uri": cfg["output"]["bulk_store"],
+                                  "files": sorted(set(bulk_list.read_text().split()))}
     (hf_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
     ses = seg.groupby("session_id").first()
@@ -474,6 +495,7 @@ def main() -> None:
     every = ocfg.get("frames_upload_every")
     ledger = cache / "uploaded_frames.txt"
     revision = ocfg.get("hf_revision")
+    bulk = BulkStore(ocfg["bulk_store"]) if args.push and ocfg.get("bulk_store") else None
     if api:
         ensure_private_repo(api, repo, ocfg["private"])
         if revision:
@@ -521,10 +543,10 @@ def main() -> None:
             log(f"session {s} ({j + 1}/{len(pending)}): {n} segments in {time.time() - t0:.0f}s; "
                 f"elapsed {el / 3600:.2f}h, eta {eta / 3600:.2f}h")
             if api and every and (j + 1) % every == 0:
-                upload_frames(api, repo, hf_dir, ledger, revision)
+                upload_frames(api, repo, hf_dir, ledger, revision, bulk)
         pool.shutdown()
         if api and every:
-            upload_frames(api, repo, hf_dir, ledger, revision)
+            upload_frames(api, repo, hf_dir, ledger, revision, bulk)
 
     if args.shard:
         log("shard finished; run with --assemble-only once all shards are done")

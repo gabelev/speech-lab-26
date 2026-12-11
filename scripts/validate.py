@@ -65,15 +65,13 @@ def main() -> None:
                     help="with --hf: download frame and audio files for only this many sessions (-1 = all)")
     args = ap.parse_args()
     if args.hf:
-        from huggingface_hub import list_repo_files, snapshot_download
+        from huggingface_hub import hf_hub_download, list_repo_files, snapshot_download
 
         files = list_repo_files(args.hf, repo_type="dataset", revision=args.revision)
         per_session = lambda f: "/frames/" in f or f.startswith("audio/")  # noqa: E731
         sessions = sorted({Path(f).stem for f in files if "/frames/" in f})
         keep = sessions if args.frame_sessions < 0 else sessions[: args.frame_sessions]
         if args.frame_sessions >= 0:  # v3: also one recovered WoZ (ASR) session and one AI-agent session
-            from huggingface_hub import hf_hub_download
-
             s0 = pd.read_parquet(hf_hub_download(args.hf, "segments.parquet", repo_type="dataset",
                                                  revision=args.revision))
             if "transcript_source" in s0:
@@ -81,8 +79,32 @@ def main() -> None:
                 for m in [(ses.transcript_source == "asr") & (ses.index < 600), ses.index >= 600]:
                     if m.any() and str(ses.index[m][0]) in sessions:
                         keep.append(str(ses.index[m][0]))
+        man0 = json.loads(Path(hf_hub_download(args.hf, "manifest.json", repo_type="dataset",
+                                               revision=args.revision)).read_text())
+        bulk = (man0.get("bulk_store") or {}).get("files", [])
+        # every session has its frame and audio files, on HF or in the overflow bucket
+        have = set(files) | set(bulk)
+        kinds = ["whisper_small/frames/{}.safetensors", "hubert_base/frames/{}.safetensors"]
+        if any(f.startswith("audio/") for f in have):
+            kinds += ["audio/sessions/{}.flac", "audio/segments/{}.parquet"]
+        lost = [k.format(s) for s in man0["sessions"] for k in kinds if k.format(s) not in have]
+        check(not lost, f"frame/audio files present for all {len(man0['sessions'])} sessions "
+                        f"({len(bulk)} in {man0['bulk_store']['uri'] if bulk else 'no bucket'})"
+                        + (f"; missing e.g. {lost[:3]}" if lost else ""))
+        overlap = set(files) & set(bulk)
+        check(not overlap, f"no file both on HF and in the bucket ({len(overlap)})")
+        bulk_sessions = sorted({Path(f).stem for f in bulk if "/frames/" in f})
+        if args.frame_sessions >= 0 and bulk_sessions:
+            keep.append(bulk_sessions[0])  # check one bucket-held session end to end
         allow = [f for f in files if not per_session(f) or Path(f).stem in keep]
         root = Path(snapshot_download(args.hf, repo_type="dataset", revision=args.revision, allow_patterns=allow))
+        if bulk:
+            from speechlab.bulkstore import BulkStore
+
+            store = BulkStore(man0["bulk_store"]["uri"])
+            for f in bulk:
+                if (args.frame_sessions < 0 or Path(f).stem in keep) and not (root / f).exists():
+                    store.download(f, root / f)
     else:
         root = Path(args.root)
     print(f"validating {root}")

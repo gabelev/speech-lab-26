@@ -3,6 +3,7 @@ import tarfile
 
 import numpy as np
 import pandas as pd
+import soundfile as sf
 
 from speechlab import edaic
 from speechlab.intro import SR, find_interview_start
@@ -76,7 +77,9 @@ def test_find_interview_start_locates_template():
 def test_fetch_session_streams_only_audio_and_transcript(tmp_path, monkeypatch):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in [("601_P/601_AUDIO.wav", b"RIFF...."), ("601_P/features/big.csv", b"x" * 1000),
+        wav = io.BytesIO()
+        sf.write(wav, np.zeros(1600, dtype="float32"), 16000, format="WAV", subtype="PCM_16")
+        for name, data in [("601_P/601_AUDIO.wav", wav.getvalue()), ("601_P/features/big.csv", b"x" * 1000),
                            ("601_P/601_Transcript.csv", b"Start_Time,End_Time,Text,Confidence\n1.0,2.0, hi,0.9\n")]:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)

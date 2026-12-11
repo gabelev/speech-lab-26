@@ -61,11 +61,19 @@ class EmbeddingDataset:
 
         ``frames=False`` skips the frame-level files (most of the download). ``audio=True``
         also fetches the audio (v2.0 and later: full sessions as FLAC plus per-segment clips).
-        ``revision`` picks a dataset version tag, e.g. ``"v1.0"`` or ``"v2.0"``."""
+        ``revision`` picks a dataset version tag, e.g. ``"v1.0"`` or ``"v2.0"``.
+
+        From v3.0, frame and audio files listed under ``manifest["bulk_store"]`` are fetched from
+        a private cloud bucket into the same folder; that needs your own read access to the bucket
+        (for ``gs://``: ``gcloud auth application-default login``)."""
         from huggingface_hub import snapshot_download
 
         ignore = ([] if frames else ["*/frames/*"]) + ([] if audio else ["audio/*"])
-        return cls(snapshot_download(repo_id, repo_type="dataset", revision=revision, ignore_patterns=ignore or None))
+        ds = cls(snapshot_download(repo_id, repo_type="dataset", revision=revision, ignore_patterns=ignore or None))
+        if frames or audio:  # v3.0+: some frame/audio files live in a private bucket (see bulkstore.py)
+            from .bulkstore import fetch_missing
+            fetch_missing(ds.root, ds.manifest, frames, audio)
+        return ds
 
     # ---- metadata ---------------------------------------------------------------
     @cached_property
