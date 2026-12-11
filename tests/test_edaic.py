@@ -111,3 +111,24 @@ def test_text_intro_detection_takes_first_phrase_and_overlaps_windows():
 
     r = find_intro_by_text(audio, fake)
     assert r["start_s"] == 23.0 and r["phrase"] == "i'm ellie" and len(calls) == 3
+
+
+def test_to_16k_mono_converts_48k_stereo(tmp_path):
+    import soundfile as sf
+    from speechlab import edaic
+
+    t = np.arange(48000 * 2) / 48000
+    tone = (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    wav = tmp_path / "1_AUDIO.wav"
+    sf.write(str(wav), np.stack([tone, tone], 1), 48000, subtype="PCM_16")
+    meta = edaic.to_16k_mono(wav)
+    assert meta == {"samplerate": 48000, "channels": 2, "channels_identical": True,
+                    "converted_to": "16000 Hz mono PCM_16, channel 0"}
+    info = sf.info(str(wav))
+    assert (info.samplerate, info.channels) == (16000, 1) and abs(info.duration - 2.0) < 1e-3
+    y, _ = sf.read(str(wav), dtype="float32")
+    assert abs(np.sqrt((y[1000:-1000] ** 2).mean()) - 0.3 / np.sqrt(2)) < 0.01
+    assert edaic.to_16k_mono(wav) == meta  # idempotent
+    mono = tmp_path / "2_AUDIO.wav"
+    sf.write(str(mono), tone[:16000], 16000)
+    assert edaic.to_16k_mono(mono) is None

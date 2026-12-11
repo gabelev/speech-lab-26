@@ -11,12 +11,16 @@ Confidence``): there are no Ellie rows and fillers such as "um" are missing.
 
 from __future__ import annotations
 
+import json
 import shutil
 import tarfile
 import urllib.request
 from pathlib import Path
 
 import pandas as pd
+
+import numpy as np
+import soundfile as sf
 
 from speechlab.daicwoz import _download
 
@@ -41,6 +45,7 @@ def fetch_session(base_url: str, data_dir: Path, session: int) -> Path:
     sdir = data_dir / "sessions" / str(session)
     wanted = _members(session)
     if all((sdir / w).exists() for w in wanted.values()):
+        to_16k_mono(sdir / f"{session}_AUDIO.wav")
         return sdir
     sdir.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(f"{base_url}data/{session}_P.tar.gz",
@@ -60,7 +65,38 @@ def fetch_session(base_url: str, data_dir: Path, session: int) -> Path:
     missing = set(wanted.values()) - found
     if missing:
         raise RuntimeError(f"{session}_P.tar.gz has no {sorted(missing)}")
+    to_16k_mono(sdir / f"{session}_AUDIO.wav")
     return sdir
+
+
+def to_16k_mono(wav: Path) -> dict | None:
+    """Most E-DAIC WAVs are 16 kHz mono, like DAIC-WOZ, but some AI-agent sessions are 48 kHz stereo
+    with two identical channels. Rewrite those in place as 16 kHz mono PCM16 (channel 0, or the channel
+    mean if the channels differ; soxr VHQ resampling) and record the original format in
+    ``<wav>.source.json``. Idempotent."""
+    side = wav.with_suffix(".source.json")
+    info = sf.info(str(wav))
+    if info.samplerate == 16000 and info.channels == 1:
+        return json.loads(side.read_text()) if side.exists() else None
+    import soxr
+
+    x, sr = sf.read(str(wav), dtype="float32", always_2d=True)
+    identical = bool(all(np.array_equal(x[:, 0], x[:, c]) for c in range(1, x.shape[1])))
+    mono = x[:, 0] if identical else x.mean(1)
+    y = soxr.resample(mono, sr, 16000, quality="VHQ") if sr != 16000 else mono
+    meta = {"samplerate": int(sr), "channels": int(x.shape[1]), "channels_identical": identical,
+            "converted_to": "16000 Hz mono PCM_16, " + ("channel 0" if identical else "channel mean")}
+    tmp = wav.with_suffix(".part.wav")
+    sf.write(str(tmp), np.clip(y, -1, 1), 16000, subtype="PCM_16")
+    side.write_text(json.dumps(meta))
+    tmp.rename(wav)
+    return meta
+
+
+def source_audio(data_dir: Path, session: int) -> dict | None:
+    """Original audio format if the WAV was converted by ``to_16k_mono``, else None."""
+    side = audio_path(data_dir, session).with_suffix(".source.json")
+    return json.loads(side.read_text()) if side.exists() else None
 
 
 def audio_path(data_dir: Path, session: int) -> Path:

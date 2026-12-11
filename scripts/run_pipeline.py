@@ -198,6 +198,9 @@ def process_session(s: int, cfg: dict, ex: Extractors, src: Source, asr: "AsrPre
         tr, st_extra = edaic.prepare_transcript(tr, audio, asr.detector, asr.smile, asr.templates, scfg,
                                                 asr.transcribe)
         scfg["span_max_gap_s"] = scfg["asr_span_gap_s"]
+        conv = edaic.source_audio(src.data_dir, s)
+        if conv:
+            st_extra["source_audio"] = conv
     segs, st = segment_session(s, tr[["start_time", "stop_time", "speaker", "value"]], audio, scfg)
     st.update(st_extra, source=src.name)
     rows = []
@@ -398,7 +401,8 @@ def assemble(cfg: dict, cfg_text: str, sessions: list[int], cache: Path, hf_dir:
         (hf_dir / "edaic").mkdir(parents=True, exist_ok=True)
         (hf_dir / "edaic" / "ellie_detector.json").write_text((ROOT / cfg["edaic"]["ellie_detector"]).read_text())
         manifest["edaic_intro"] = {s: {k: stats[str(s)].get(k) for k in ("interview_start_s", "intro_method",
-                                                                         "intro_detail", "intro_score")}
+                                                                         "intro_detail", "intro_score",
+                                                                         "source_audio")}
                                    for s in sessions if stats[str(s)].get("source") == "edaic"}
     (hf_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
