@@ -15,6 +15,7 @@ dependencies = [
   "pyarrow",
   "safetensors",
   "huggingface_hub",
+  "google-cloud-storage",
   "datasets",
   "pyyaml",
   "scikit-learn",

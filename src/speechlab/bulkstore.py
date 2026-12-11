@@ -7,15 +7,34 @@ paths, e.g. ``gs://<bucket>/daic-woz-embeddings/hubert_base/frames/650.safetenso
 
     "bulk_store": {"uri": "gs://<bucket>/daic-woz-embeddings", "files": ["hubert_base/frames/650.safetensors", ...]}
 
-Reading needs your own access to the bucket (``gcloud auth application-default login``, or
-``GOOGLE_APPLICATION_CREDENTIALS`` pointing at a service-account key).
+Reading needs your own access to the bucket (``gcloud auth application-default login``; in Colab
+``google.colab.auth.authenticate_user()``). The pipeline instead uses a service-account key given
+as single-line base64 in ``GCS_SERVICE_ACCOUNT_JSON_B64``; it is decoded in memory, never written.
 The bucket is private: the DAIC-WOZ and E-DAIC EULAs apply to it as to the HF repo.
 """
 
 from __future__ import annotations
 
+import base64
+import json
+import os
 from pathlib import Path
 from urllib.parse import urlparse
+
+KEY_ENV = "GCS_SERVICE_ACCOUNT_JSON_B64"
+
+
+def _gcs_client():
+    from google.cloud import storage
+
+    b64 = os.environ.get(KEY_ENV)
+    if not b64:
+        return storage.Client()  # application-default credentials
+    from google.oauth2 import service_account
+
+    info = json.loads(base64.b64decode(b64))
+    creds = service_account.Credentials.from_service_account_info(info)
+    return storage.Client(project=info.get("project_id"), credentials=creds)
 
 
 class BulkStore:
@@ -33,8 +52,7 @@ class BulkStore:
     @property
     def client(self):
         if self._client is None:
-            from google.cloud import storage
-            self._client = storage.Client().bucket(self.bucket)
+            self._client = _gcs_client().bucket(self.bucket)
         return self._client
 
     def upload(self, local: Path, rel: str) -> None:
@@ -43,7 +61,15 @@ class BulkStore:
     def download(self, rel: str, local: Path) -> None:
         local.parent.mkdir(parents=True, exist_ok=True)
         tmp = local.with_name(local.name + ".part")
-        self.client.blob(self.key(rel)).download_to_filename(str(tmp), timeout=600)
+        from google.api_core.exceptions import Forbidden, Unauthorized
+
+        try:
+            self.client.blob(self.key(rel)).download_to_filename(str(tmp), timeout=600)
+        except (Forbidden, Unauthorized) as e:
+            tmp.unlink(missing_ok=True)
+            raise PermissionError(
+                f"no read access to {self.uri}/{rel}. Ask the dataset owner to add your Google account to "
+                "the bucket's viewer group, then run `gcloud auth application-default login`.") from e
         tmp.rename(local)
 
     def exists(self, rel: str) -> bool:

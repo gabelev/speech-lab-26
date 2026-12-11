@@ -39,3 +39,31 @@ def test_fetch_missing_respects_flags_and_existing(tmp_path):
     assert (snap / "hubert_base/frames/650.safetensors").read_bytes() == files[0].encode()
     assert fetch_missing(snap, man, frames=True, audio=True, store=store) == 1   # now only the audio
     assert fetch_missing(snap, {}, frames=True, audio=True) == 0                  # v1/v2 manifests: no-op
+
+
+
+def test_client_uses_base64_service_account_key(monkeypatch):
+    import base64
+    import json
+
+    from google.cloud import storage
+    from google.oauth2 import service_account
+
+    from speechlab import bulkstore
+
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, project=None, credentials=None):
+            seen.update(project=project, credentials=credentials)
+
+        def bucket(self, name):
+            return ("bucket", name)
+
+    monkeypatch.setattr(storage, "Client", FakeClient)
+    monkeypatch.setattr(service_account.Credentials, "from_service_account_info",
+                        classmethod(lambda cls, info: ("creds", info["client_email"])))
+    key = {"project_id": "lab-proj", "client_email": "pipe@lab-proj.iam.gserviceaccount.com"}
+    monkeypatch.setenv(bulkstore.KEY_ENV, base64.b64encode(json.dumps(key).encode()).decode())
+    assert BulkStore("gs://speech-lab-shared/x").client == ("bucket", "speech-lab-shared")
+    assert seen == {"project": "lab-proj", "credentials": ("creds", key["client_email"])}

@@ -41,6 +41,7 @@ output:
   dataset_version: "3.0"
   hf_revision: v3          # stage on this branch; created from reuse.revision; promote_release.py moves it to main
   frames_upload_every: 10   # upload + delete local frame and audio files every N sessions
+  bulk_store: gs://speech-lab-shared/daic-woz-embeddings   # frame/audio files go here: the HF org storage is full
 
 # E-DAIC (AVEC 2019): same server, own folder. Its transcripts are ASR of the room audio, so
 # before segmentation rows in Ellie's voice are relabelled (speechlab.speaker), setup chatter
