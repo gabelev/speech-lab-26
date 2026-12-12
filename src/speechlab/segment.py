@@ -134,13 +134,18 @@ def merge_short_turns(tr: pd.DataFrame, min_dur_s: float,
     return turns, info
 
 
-def _split_points(audio: np.ndarray, start: float, end: float, max_dur: float, search: float) -> list[float]:
-    """Cut times so every piece is <= max_dur, each at the quietest 10 ms frame in the search window."""
+def _split_points(audio: np.ndarray, start: float, end: float, max_dur: float, search: float,
+                  min_last: float = 0.0) -> list[float]:
+    """Cut times so every piece is <= max_dur, each at the quietest 10 ms frame in the search window.
+
+    The window ends early enough that the remainder is at least ``min_last`` long, so a turn
+    just over max_dur is not cut into a full piece plus a sub-second tail."""
     cuts = []
     cur = start
     hop = SR // 100
     while end - cur > max_dur:
-        lo, hi = cur + max_dur - search, cur + max_dur
+        hi = min(cur + max_dur, end - min_last)
+        lo = min(cur + max_dur - search, hi - hop / SR)
         a = audio[int(lo * SR): int(hi * SR)]
         n = len(a) // hop
         if n == 0:
@@ -187,12 +192,15 @@ def segment_session(session_id: int, tr: pd.DataFrame, audio: np.ndarray, cfg: d
     audio_dur = len(audio) / SR
     turns, info = merge_short_turns(tr, cfg["min_dur_s"], cfg.get("span_max_gap_s"))
     segs: list[Segment] = []
+    past_audio: list[int] = []  # rows that start after the recording ends (seen in E-DAIC ASR transcripts)
     for turn_idx, t in enumerate(turns):
         iv = [(s, min(e, audio_dur)) for s, e in t.intervals if s < audio_dur]
         if not iv:
+            past_audio += list(t.rows)
             continue
         total = sum(e - s for s, e in iv)
-        cuts = _split_points(_concat(audio, iv), 0.0, total, cfg["max_dur_s"], cfg["split_search_s"])
+        cuts = _split_points(_concat(audio, iv), 0.0, total, cfg["max_dur_s"], cfg["split_search_s"],
+                            cfg["min_dur_s"])
         edges = [0.0, *cuts, total]
         vbounds = list(zip(edges[:-1], edges[1:]))
         texts = _split_text(t.text, vbounds) if cuts else [t.text]
@@ -204,7 +212,8 @@ def segment_session(session_id: int, tr: pd.DataFrame, audio: np.ndarray, cfg: d
         "participant_rows": int((tr["speaker"].str.lower() == "participant").sum()),
         "rows_pre_interview": info["rows_pre_interview"],
         "rows_nonpositive": info["rows_nonpositive"],
-        "rows_dropped": info["rows_pre_interview"] + info["rows_nonpositive"],
+        "rows_past_audio": past_audio,
+        "rows_dropped": info["rows_pre_interview"] + info["rows_nonpositive"] + past_audio,
         "rows_short": int(sum(t.n_short for t in turns)),
         "turns_kept": len(turns),
         "rows_merged": int(sum(len(t.rows) - 1 for t in turns)),

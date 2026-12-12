@@ -109,3 +109,22 @@ def test_whisper_frames():
     assert whisper_valid_frames(SR + 1) == 51
     assert whisper_valid_frames(SR * 30) == 1500
     assert whisper_valid_frames(SR * 31) == 1500
+
+
+def test_rows_after_audio_end_are_counted_as_dropped():
+    audio = np.random.default_rng(2).normal(0, 0.1, 10 * SR).astype(np.float32)
+    t = tr([(0.0, 1.0, "Ellie", "q"), (2.0, 5.0, "Participant", "answer"),
+            (8.0, 9.0, "Ellie", "bye"), (12.0, 14.0, "Participant", "after the recording ends")])
+    segs, st = segment_session(300, t, audio, CFG)
+    assert [s.merged_from for s in segs] == [[1]]
+    assert st["rows_past_audio"] == [3] and st["rows_dropped"] == [3]
+    assert st["participant_rows"] - len(st["rows_dropped"]) == sum(len(s.merged_from) for s in segs)
+
+
+def test_split_just_over_max_leaves_no_subsecond_tail():
+    rng = np.random.default_rng(3)
+    audio = rng.normal(0, 0.1, 40 * SR).astype(np.float32)
+    audio[int(31.9 * SR): int(31.95 * SR)] = 0.0   # turn-relative 29.9 s: cutting there leaves a 0.8 s tail
+    t = tr([(0.0, 1.0, "Ellie", "q"), (2.0, 32.7, "Participant", "a long answer " * 20)])
+    segs, _ = segment_session(300, t, audio, CFG)
+    assert len(segs) == 2 and all(1.0 <= s.dur_s <= 30.0 for s in segs)

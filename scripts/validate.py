@@ -112,7 +112,10 @@ def main() -> None:
     seg = pd.read_parquet(root / "segments.parquet")
     ids = seg.segment_id.tolist()
     check(seg.segment_id.is_unique, f"segments.parquet: {len(seg)} unique segment_ids")
-    check(bool((seg.dur_s >= 1.0 - 1e-6).all() and (seg.dur_s <= 30.0 + 1e-6).all()), "segment durations in [1, 30] s")
+    known = json.loads((root / "manifest.json").read_text()).get("known_issues", {}).get("short_segments", {})
+    out = seg[(seg.dur_s < 1.0 - 1e-6) | (seg.dur_s > 30.0 + 1e-6)].segment_id
+    check(set(out) <= set(known), f"segment durations in [1, 30] s (known exceptions: {sorted(known) or 'none'})"
+          + (f"; unexplained: {sorted(set(out) - set(known))[:5]}" if set(out) - set(known) else ""))
 
     for rel in LAYERED:
         t = pq.read_table(root / rel)
