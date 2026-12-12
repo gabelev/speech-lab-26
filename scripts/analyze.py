@@ -81,7 +81,32 @@ class Files:
         try:
             return Path(hf_hub_download(self.repo, rel, repo_type="dataset", revision=self.revision))
         except Exception:
-            return None
+            pass
+        bs = self.bulk_store
+        if bs and rel in bs["files"]:  # v3.0+: frame/audio files held in the overflow bucket
+            import tempfile
+
+            from speechlab.bulkstore import BulkStore
+
+            if self._bulk is None:
+                self._bulk = BulkStore(bs["uri"])
+            dst = Path(tempfile.mkdtemp(prefix="bulk_")) / Path(rel).name
+            self._bulk.download(rel, dst)
+            return dst
+        return None
+
+    @property
+    def bulk_store(self) -> dict | None:
+        if not hasattr(self, "_bulk_store"):
+            self._bulk, self._bulk_store = None, None
+            if self.repo is not None:
+                import json
+
+                from huggingface_hub import hf_hub_download
+
+                man = hf_hub_download(self.repo, "manifest.json", repo_type="dataset", revision=self.revision)
+                self._bulk_store = json.loads(Path(man).read_text()).get("bulk_store")
+        return self._bulk_store
 
     def tables(self) -> Path:
         if self.root is not None and (self.root / "segments.parquet").exists():

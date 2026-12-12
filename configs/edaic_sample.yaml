@@ -35,7 +35,7 @@ text_models:
 
 output:
   dir: outputs/sample_v3
-  hf_repo: GenerationGenerative/daic-woz-embeddings-sample
+  hf_repo: gabelev/daic-woz-embeddings-sample
   private: true
   dataset_version: "3.0"
   hf_revision: v3          # stage on this branch; created from reuse.revision; promote_release.py moves it to main
@@ -56,5 +56,5 @@ edaic:
 
 # DAIC-WOZ sessions are copied from this release (audio verified identical with scripts/compare_edaic_audio.py)
 reuse:
-  repo: GenerationGenerative/daic-woz-embeddings-sample
+  repo: gabelev/daic-woz-embeddings-sample
   revision: v2.0

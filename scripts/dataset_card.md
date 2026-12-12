@@ -50,9 +50,21 @@ Every table has `segment_id = "{session}_{turn_idx:04d}_{sub_idx}"`. All tables 
 | `audio/sessions/<session>.flac` | the whole interview (participant and Ellie), 16 kHz mono, lossless |
 | `audio/segments/<session>.parquet` | one FLAC clip per segment (`audio`), exactly the audio the models saw, plus `segment_id, session_id, dur_s, spliced, text`. You can play these in the dataset viewer's `audio_clips` config |
 | `edaic/ellie_detector.json` | the Ellie-voice detector used to clean E-DAIC ASR transcripts (scaler, coefficients, thresholds, evaluation) |
-| `manifest.json` | dataset version, model ids and commit shas, code commit, full config, library versions, per-session segmentation stats, E-DAIC interview start times (`edaic_intro`) |
+| `manifest.json` | dataset version, model ids and commit shas, code commit, full config, library versions, per-session segmentation stats, E-DAIC interview start times and source audio format (`edaic_intro`), the files held in the overflow bucket (`bulk_store`), known issues (`known_issues`) |
 
 Layer 0 is the pre-transformer output and layers 1–12 are the transformer blocks. For the Whisper encoder, layer 12 comes after the final layer norm.
+
+### Frame and audio files in the overflow bucket (v3.0)
+
+This repo's organization ran out of Hugging Face storage during the v3 run, so the frame and audio files of
+**33 sessions** (the last E-DAIC AI sessions processed) are in a private Google Cloud Storage bucket instead, under the
+same relative paths. `manifest.json` lists them under `bulk_store` (`uri` and `files`). Every table is on Hugging Face.
+
+- `EmbeddingDataset.from_hub(..., frames=True)` / `audio=True` (in the speech-lab-26 code) fetches those files
+  automatically. It needs your own read access to the bucket: ask the dataset owner, then run
+  `gcloud auth application-default login` (in Colab, `google.colab.auth.authenticate_user()`).
+- `frames=False, audio=False` (pooled embeddings, eGeMAPS, text, labels) needs no bucket access.
+- The bucket is covered by the same EULAs as this repo.
 
 ## Sessions and labels (v3)
 
@@ -85,6 +97,11 @@ segmentation each session is cleaned:
 The E-DAIC audio of the WoZ sessions is the same recording as in DAIC-WOZ (sample-identical in the sessions checked
 with `scripts/compare_edaic_audio.py`), so the 179 v2.0 sessions were reused unchanged.
 
+**Audio format.** 34 AI sessions are stored in E-DAIC as 48 kHz stereo. They are converted to 16 kHz mono PCM16
+(soxr, very high quality) before any processing. In 12 of them the two channels are identical and channel 0 is used.
+In the other 22 the channels are the same signal at a constant level offset (session 640: correlation 1.000, 1.7 dB),
+and their mean is used. Each session's original format is in `manifest.json` under `edaic_intro.<session>.source_audio`.
+
 ## Segmentation (v2)
 
 - Participant turns are taken from the transcript timestamps. Ellie's turns are dropped. The only participant rows dropped are setup chatter before Ellie's first line and empty rows.
@@ -93,6 +110,13 @@ with `scripts/compare_edaic_audio.py`), so the 179 v2.0 sessions were reused unc
   - **Ellie line between them:** the short turn's audio is **spliced** on as a separate interval, and Ellie's audio is left out.
   - `intervals` lists the pieces of each segment in session time, and `dur_s` is their total. `n_short_merged` counts the short transcript rows folded in, and `spliced` marks segments that contain a join.
 - Segments with more than 30 s of speech are split at the quietest 10 ms frame in the 3 s before the limit, measured on the spliced audio. Transcript words are divided between the pieces in proportion to time (`text_split_approx = true`).
+- Transcript rows that start after the recording ends are dropped and listed as `rows_past_audio` in the manifest's segmentation stats (one row, in session 632).
+
+### Known issues (v3.0)
+
+- **`628_0027_1` is 0.735 s long**, below the 1 s minimum: it is the tail of a 30.7 s turn split at the 30 s limit.
+  The splitter now keeps every remainder at least 1 s long, so this won't recur in later versions. It is listed in
+  `manifest.json` under `known_issues`.
 - Audio is 16 kHz mono, with each model's own feature extractor and no extra amplitude normalization.
 - Sessions excluded from DAIC-WOZ: 342, 394, 398 and 460 (excluded by the corpus), 373 and 444 (interrupted). 318, 321, 341, 362, 440, 451, 458 and 480 are excluded from DAIC-WOZ but, from v3.0, included from E-DAIC.
 

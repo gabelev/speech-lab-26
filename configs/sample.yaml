@@ -32,7 +32,7 @@ text_models:
 
 output:
   dir: outputs/sample_v2
-  hf_repo: GenerationGenerative/daic-woz-embeddings-sample
+  hf_repo: gabelev/daic-woz-embeddings-sample
   private: true
   dataset_version: "2.0"
   hf_revision: v2          # stage on this branch; scripts/promote_release.py moves it to main
