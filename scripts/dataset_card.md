@@ -56,8 +56,8 @@ Layer 0 is the pre-transformer output and layers 1–12 are the transformer bloc
 
 ### Frame and audio files in the overflow bucket (v3.0)
 
-This repo's organization ran out of Hugging Face storage during the v3 run, so the frame and audio files of
-**33 sessions** (the last E-DAIC AI sessions processed) are in a private Google Cloud Storage bucket instead, under the
+This repo's organization ran out of Hugging Face storage during the v3 run, so the frame files of
+**33 sessions** (the last E-DAIC AI sessions processed), and the audio of 23 of them, are in a private Google Cloud Storage bucket instead, under the
 same relative paths. `manifest.json` lists them under `bulk_store` (`uri` and `files`). Every table is on Hugging Face.
 
 - `EmbeddingDataset.from_hub(..., frames=True)` / `audio=True` (in the speech-lab-26 code) fetches those files
@@ -133,6 +133,6 @@ t = pq.read_table(f"{root}/hubert_base/pooled.parquet", columns=["segment_id", "
 X = np.stack(t.column("mean_l09").to_numpy(zero_copy_only=False)).astype(np.float32)  # [N, 768]
 ```
 
-Audio clips also load with `datasets`: `load_dataset("{{REPO}}", "audio_clips", revision="v3.0")`.
+Audio clips also load with `datasets`: `load_dataset("{{REPO}}", "audio_clips", revision="v3.0")`. That reads only the clips on Hugging Face, which excludes the 23 sessions whose audio is in the bucket.
 
 To pick a split scheme: `seg[seg.daicwoz_split == "train"]` or `seg[seg.edaic_split == "train"]`; with the package, `ds.split_mask("train", scheme="edaic")`. `ds.sessions()` gives one row of labels per session.
