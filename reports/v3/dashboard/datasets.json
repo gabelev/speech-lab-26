@@ -1,0 +1,274 @@
+{
+  "audio_by_agent": {
+    "description": "Median recording length, participant speech level, noise floor and SNR for WoZ and AI-interviewer sessions.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "audio_by_agent.json",
+      "url": "/_blob/b88784b538b9a91b80d78e071b1bc977"
+    },
+    "title": "Audio by interviewer",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/audio_by_agent.json"
+  },
+  "audio_by_group": {
+    "description": "Per-session recording levels, noise floor, SNR and clipping, compared by group.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "audio_by_group.json",
+      "url": "/_blob/749cb2eaa48ffb5bc0e2772d212ea581"
+    },
+    "title": "Audio quality by group",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/audio_by_group.json"
+  },
+  "cka": {
+    "description": "Linear CKA similarity for every pair of model layers on 4,000 random segments.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "cka.json",
+      "url": "/_blob/2d9d114b0c4819b9e34e07df69f8e485"
+    },
+    "title": "Linear CKA between layers",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/cka.json"
+  },
+  "corpus": {
+    "description": "Session counts, depressed (PHQ-8 ≥ 10) counts, gender and PHQ-8 summary per DAIC-WOZ split (187 WoZ sessions).",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "corpus.json",
+      "url": "/_blob/35bca789b457ceeee821e4b3a5ac364c"
+    },
+    "title": "Sessions by DAIC-WOZ split",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/corpus.json"
+  },
+  "corpus_edaic": {
+    "description": "Session, depressed and AI-interviewer counts and PHQ-8 mean per E-DAIC split.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "corpus_edaic.json",
+      "url": "/_blob/d0f5913d134de8014b1bf5ac3de509a3"
+    },
+    "title": "Sessions by E-DAIC split",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/corpus_edaic.json"
+  },
+  "corpus_v3": {
+    "description": "Session and depressed counts by interviewer (woz/ai), transcript source and both split schemes.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "corpus_v3.json",
+      "url": "/_blob/d8e8b65507752432f7af8a47a6533860"
+    },
+    "title": "Sessions by interviewer and split",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/corpus_v3.json"
+  },
+  "edaic_asr": {
+    "description": "Counts of ASR rows dropped, relabelled as Ellie or before the interview, and how the interview start was found.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "edaic_asr.json",
+      "url": "/_blob/15404a79f7023f3667f33395ad11adcd"
+    },
+    "title": "E-DAIC ASR cleaning",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/edaic_asr.json"
+  },
+  "egemaps_by_group": {
+    "description": "Per-session duration-weighted eGeMAPS means compared by group.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "egemaps_by_group.json",
+      "url": "/_blob/dc1323be7ba6455da6c33698b495c6f3"
+    },
+    "title": "eGeMAPS by group",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/egemaps_by_group.json"
+  },
+  "frames": {
+    "description": "Frame counts, norms and adjacent-frame cosine for layers 0, 6 and 12 from 5 sessions.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "frames.json",
+      "url": "/_blob/29ac871e73375eb2ee31e386dd85f84a"
+    },
+    "title": "Frame-level summary",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/frames.json"
+  },
+  "geometry": {
+    "description": "Anisotropy, PCA-90, between-session variance share, duration R², gender AUC and norm per model layer.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "geometry.json",
+      "url": "/_blob/d03b1ac78f6d086370d3474ae28d5b09"
+    },
+    "title": "Embedding geometry per layer",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/geometry.json"
+  },
+  "length_hist": {
+    "description": "Segment counts by length bin, all segments and by transcript source, plus raw manual transcript rows.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "length_hist.json",
+      "url": "/_blob/733b2adbcdd163f5bb80b14dd69d30a8"
+    },
+    "title": "Segment length histogram",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/length_hist.json"
+  },
+  "phq8_hist": {
+    "description": "Number of sessions at each PHQ-8 score, all 273 sessions.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "phq8_hist.json",
+      "url": "/_blob/be3753e5d7858a4c0e5e29aa1e982d15"
+    },
+    "title": "PHQ-8 score histogram",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/phq8_hist.json"
+  },
+  "probes": {
+    "description": "Dev and test AUC, bootstrap CI and score RMSE for each model layer, on the DAIC-WOZ and the E-DAIC splits.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "probes.json",
+      "url": "/_blob/560d04e4f8cdef24eb2448ccba2d32f6"
+    },
+    "title": "Session-level PHQ-8 probes",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/probes.json"
+  },
+  "segmentation_totals": {
+    "description": "Corpus totals for kept, merged, spliced and split transcript rows in v3.0.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "segmentation_totals.json",
+      "url": "/_blob/65a42f02d9334371839a293c2e5280aa"
+    },
+    "title": "Segmentation totals",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/segmentation_totals.json"
+  },
+  "segments_by_group": {
+    "description": "Segments, speech, lengths, words, splice share and ASR confidence by interviewer and transcript source.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "segments_by_group.json",
+      "url": "/_blob/ed3453969ffe3657967f9b58f2a084b6"
+    },
+    "title": "Segments by interviewer and transcript",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/segments_by_group.json"
+  },
+  "segments_compare": {
+    "description": "Segment count, median length, short segments, speech hours and segments per session in v3.0 (the v2 field holds the v3.0 value).",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "segments_compare.json",
+      "url": "/_blob/47af17c7d648947b59e09262d7be9069"
+    },
+    "title": "Segment summary",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/segments_compare.json"
+  },
+  "transcript_by_group": {
+    "description": "Per-session transcript metrics compared between PHQ-8 < 10 and ≥ 10 (Mann–Whitney, BH q), on the 179 sessions with manual transcripts.",
+    "fixed": true,
+    "source": {
+      "format": "json",
+      "kind": "file",
+      "name": "transcript_by_group.json",
+      "url": "/_blob/fe743973d818b25a2c08f050949327ab"
+    },
+    "title": "Transcript metrics by group",
+    "updated": {
+      "at": "2026-12-12T12:00:00Z",
+      "by": "Claude (scripts/analyze.py on dataset v3.0)"
+    },
+    "repo_file": "reports/v3/data/transcript_by_group.json"
+  }
+}

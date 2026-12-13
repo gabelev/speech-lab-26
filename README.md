@@ -48,7 +48,7 @@ In v2.0 and later every participant row from Ellie's first line onward ends up i
 
 The full report, with all tables and figures, is [`reports/v3/STATS.md`](reports/v3/STATS.md). The v2.0 report stays in [`reports/v2/`](reports/v2/STATS.md).
 - Every number is also in `reports/v3/stats.json` and `reports/v3/data/*.json`.
-- An interactive version, with hover values and downloadable tables, is the private dashboard https://claude.ai/artifact/6466Um6xqGoDz5Vfo92PeB. Ask the repo owner for access.
+- An interactive version is the private dashboard described [below](#dashboard).
 - Everything is computed with `scripts/analyze.py`.
 - It holds aggregates only: no transcript text and no per-session labels.
 
@@ -112,6 +112,23 @@ To regenerate the report:
 ```bash
 python scripts/analyze.py --hf GenerationGenerative/daic-woz-embeddings --revision v3.0 --root outputs/full_v3/hf --out reports/v3
 ```
+
+### Dashboard
+
+The interactive dashboard is https://claude.ai/artifact/6466Um6xqGoDz5Vfo92PeB. It is private: ask the repo owner for access, under the same agreement rule as the data. It has hover values and downloadable tables for each section of the report:
+- the corpus by interviewer, transcript source and both split schemes
+- segments, and the cleaning of the E-DAIC ASR transcripts
+- raw transcripts and audio, by group and by interviewer
+- embedding geometry by layer
+- PHQ-8 probes on the DAIC-WOZ splits and on the E-DAIC splits
+- CKA between layers, eGeMAPS and frame-level outputs
+
+Its source is in the repo:
+- [`reports/v3/dashboard/index.html`](reports/v3/dashboard/index.html) is the page.
+- [`reports/v3/dashboard/datasets.json`](reports/v3/dashboard/datasets.json) lists its 17 tables, with the title, description and `reports/v3/data/` file of each. The page reads those same JSON files, as written by `scripts/analyze.py`.
+- The v2.0 page is kept in [`reports/v2/dashboard/`](reports/v2/dashboard/index.html).
+
+To refresh the dashboard after a new report, upload the new `reports/v3/data/*.json` files to the artifact and point each table at its new file.
 
 ---
 
@@ -388,6 +405,7 @@ scripts/train_ellie_detector.py   fit the Ellie-voice detector on DAIC-WOZ rows 
 scripts/compare_edaic_audio.py    check that E-DAIC and DAIC-WOZ audio are the same recordings
 scripts/dataset_card.md       README template for the HF repo
 reports/v2/, reports/v3/      STATS.md, stats.json, figures/, data/*.json (aggregates)
+reports/v3/dashboard/          dashboard page source (index.html) and its table list (datasets.json)
 examples/read_embeddings.py   loading example
 tests/                        segmentation, E-DAIC loading and cleaning, bucket store, reader + audio round-trip
 ```
